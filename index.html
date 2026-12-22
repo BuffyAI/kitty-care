@@ -68,6 +68,7 @@
         <button data-tool="feed"><span>🍖</span>Feed</button>
         <button data-tool="play"><span>🧶</span>Play</button>
         <button data-tool="brush"><span>🪥</span>Brush</button>
+        <button data-tool="laser"><span>🔴</span>Laser</button>
       </div>
       <div id="msg"></div>
     </div>
@@ -562,6 +563,12 @@
     canvasEl.addEventListener('pointermove', (e) => { setNdc(e); });
     canvasEl.addEventListener('pointerdown', (e) => {
       setNdc(e); ray.setFromCamera(ndc, camera);
+      if (selected === 'laser') {
+        const lf = ray.intersectObject(floor, false);
+        if (lf.length) startLaser(lf[0].point.x, lf[0].point.z);
+        else startLaser(0.8, 1.0);
+        return;
+      }
       const hits = ray.intersectObjects(pickables, false);
       if (hits.length) {
         const cat = cats.find((c) => c.root === hits[0].object.userData.catRoot);
@@ -573,6 +580,55 @@
         clearBurst(fl[0].point.x, 0.1, fl[0].point.z, '🐾', 1, 0.1);
       }
     });
+
+    // ---------- laser pointer toy ----------
+    const laser = { active: false, x: 0, z: 0, t: 0, chaser: null };
+    const laserGroup = new THREE.Group();
+    const laserDot = new THREE.Mesh(new THREE.SphereGeometry(0.075, 12, 10), new THREE.MeshBasicMaterial({ color: 0xff2a2a }));
+    const laserGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: emojiTex('🔴'), transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+    laserGlow.scale.set(0.5, 0.5, 1);
+    const laserLight = new THREE.PointLight(0xff2020, 2.2, 2.6, 1.6);
+    laserLight.position.y = 0.25;
+    laserGroup.add(laserDot, laserGlow, laserLight);
+    laserGroup.visible = false;
+    scene.add(laserGroup);
+    function startLaser(x, z) {
+      for (const c of cats) if (c.state === 'chasing') { c.state = 'idle'; c.stateT = 0; }
+      laser.active = true;
+      laser.x = Math.max(-4.4, Math.min(4.4, x));
+      laser.z = Math.max(-1.0, Math.min(3.4, z));
+      laser.t = 0;
+      let best = null, bd = 1e9;
+      for (const c of cats) {
+        if (c.state === 'sleeping' || c.state === 'eating') continue;
+        const d = Math.hypot(c.x - laser.x, c.z - laser.z);
+        if (d < bd) { bd = d; best = c; }
+      }
+      laser.chaser = best;
+      if (best) {
+        best.state = 'chasing'; best.stateT = 0; best.target.set(laser.x, laser.z);
+        setBubble(best, '❗', 0.9);
+      }
+      laserGroup.visible = true;
+      laserGroup.position.set(laser.x, 0.12, laser.z);
+    }
+    function stopLaser(caught) {
+      if (!laser.active) return;
+      laser.active = false; laserGroup.visible = false;
+      const c = laser.chaser;
+      if (c) {
+        if (c.state === 'chasing') { c.state = 'idle'; c.stateT = 0; }
+        if (caught) {
+          c.stats.joy = Math.min(100, c.stats.joy + 16);
+          c.state = 'playing'; c.stateT = 1.1;
+          c.lastActionT = time; score += 1;
+          spawnBurst(c, '💗', 4);
+          setBubble(c, '❗', 1.1);
+          toast(`${c.def.name} caught the laser! Joy went up!`);
+        }
+      }
+      laser.chaser = null;
+    }
 
     function useTool(cat, tool) {
       if (cat.cooldown > 0) return;
@@ -658,7 +714,7 @@
           }
         } else if (c.state === 'sleeping') {
           if (s.hunger < 35 || s.joy < 20) c.state = 'idle';
-        } else if (c.state !== 'zoomie') {
+        } else if (c.state !== 'zoomie' && c.state !== 'chasing') {
           c.wanderT -= dt;
           if (c.wanderT <= 0) {
             c.wanderT = 2 + Math.random() * 4;
@@ -675,10 +731,13 @@
           c.state = 'idle';
         }
 
+        if (c.state === 'chasing' && laser.active) c.target.set(laser.x, laser.z);
+
         // move toward target
         let speed = 0;
         if (c.state === 'zoomie' && c.stateT > 0) { speed = 3.6; if (c.stateT < 0.3 && c.target.distanceTo(new THREE.Vector2(c.x, c.z)) < 0.3) c.target.set(-c.target.x, c.target.y); }
         else if (c.state === 'idle' && c.stateT <= 0) speed = 0.85;
+        else if (c.state === 'chasing' && laser.active) speed = 3.0;
         const dx = c.target.x - c.x, dz = c.target.y - c.z;
         const dist = Math.hypot(dx, dz);
         let moving = false;
@@ -748,9 +807,20 @@
         });
         if (!moving && !asleep) c.tail[0].rotation.x = -0.35 - Math.sin(time * 1.3 + c.phase) * 0.1;
 
+        if (laser.active && laser.chaser === c && Math.hypot(c.x - laser.x, c.z - laser.z) < 0.5) stopLaser(true);
+
         // hover ring and info card
         c.ring.visible = (c === hovered);
         if (c === hovered) c.ring.rotation.z = time;
+      }
+
+      // laser dot flicker
+      if (laser.active) {
+        laser.t += dt;
+        laserDot.scale.setScalar(1 + Math.sin(laser.t * 16) * 0.18);
+        laserGlow.material.opacity = 0.4 + Math.sin(laser.t * 21) * 0.16;
+        laserLight.intensity = 1.8 + Math.sin(laser.t * 13) * 0.6;
+        if (laser.t > 9) stopLaser(false);
       }
 
       // HUD
